@@ -1,1 +1,141 @@
  b6_backend.py 
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import sqlite3
+import hashlib
+import re
+import json
+
+app = FastAPI(title="B6 Fortress API", version="1.0.0")
+
+# CORS erlauben, damit das HTML (auch von file:// aus) zugreifen kann
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DB_NAME = "b6_fortress.db"
+
+# --- Datenbank initialisieren ---
+def init_db():
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    # WORM-Ledger Tabelle für Rügen
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ruegen (
+            id TEXT PRIMARY KEY,
+            kurz TEXT,
+            norm TEXT,
+            tag TEXT,
+            status TEXT
+        )
+    """)
+    # Historie/Audit-Trail
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS audit_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+            action TEXT,
+            payload TEXT
+        )
+    """)
+    conn.commit()
+    
+    # Seed-Daten einfügen, falls leer
+    cursor.execute("SELECT COUNT(*) FROM ruegen")
+    if cursor.fetchone()[0] == 0:
+        seed_data = [
+            ('01', 'Asservaten-Übergabe leer', '§ 107 StPO', 'ok', 'Belegt'),
+            ('03', 'Insulin-Entzug 70 Min.', '§ 340 StGB', 'alert', 'Offen'),
+            ('04', 'Waffendrohung Schwerkranker', '§ 240 StGB', 'alert', 'Offen'),
+            ('33', 'Zeitangabe prüfen 06:26 / 08:15', '§ 348 StGB', 'alert', 'Offen'),
+        ]
+        cursor.executemany("INSERT INTO ruegen VALUES (?, ?, ?, ?, ?)", seed_data)
+        conn.commit()
+    conn.close()
+
+init_db()
+
+# --- Models ---
+class TextPayload(BaseModel):
+    text: str
+
+class RuegeUpdate(BaseModel):
+    status: str
+
+# --- Endpunkte ---
+
+@app.get("/api/ruegen")
+def get_ruegen():
+    """Liefert alle Rügen aus der SQLite Datenbank."""
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM ruegen")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+@app.post("/api/ruegen/{ruege_id}/status")
+def update_ruege(ruege_id: str, update: RuegeUpdate):
+    """Aktualisiert den Status einer Rüge (z.B. auf 'Belegt')."""
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE ruegen SET status = ? WHERE id = ?", (update.status, ruege_id))
+    conn.commit()
+    conn.close()
+    
+    # In den Audit-Log schreiben
+    log_audit("STATUS_UPDATE", f"Rüge {ruege_id} -> {update.status}")
+    return {"status": "success", "ruege_id": ruege_id}
+
+@app.post("/api/validate")
+def validate_text(payload: TextPayload):
+    """Führt die RegEx-Forensik auf dem Text aus."""
+    text = payload.text
+    findings = []
+    
+    # 1. Zeitparadoxon
+    time_regex = re.compile(r'(\d{1,2})[:.](\d{2})\s*(?:bis|[-–—])\s*(\d{1,2})[:.](\d{2})')
+    for match in time_regex.finditer(text):
+        start = int(match.group(1))*60 + int(match.group(2))
+        end = int(match.group(3))*60 + int(match.group(4))
+        if start > end:
+            findings.append(f"[KRITISCH] Zeitparadoxon: {match.group(0)}")
+            
+    # 2. Numerus-Bruch
+    if re.search(r'die\s+Beschuldigten', text, re.IGNORECASE) and re.search(r'als\s+sogenannter', text, re.IGNORECASE):
+        findings.append("[KRITISCH] Numerus-Bruch (Plural vs. Singular).")
+        
+    # 3. Unterschrift
+    if not re.search(r'Unterschrift|gez\.', text, re.IGNORECASE):
+        findings.append("[WARNUNG] Keine Unterschrift gefunden.")
+    else:
+        findings.append("[OK] Signatur-Marker gefunden.")
+
+    # In Audit-Log schreiben
+    log_audit("TEXT_VALIDATION", f"{len(findings)} Befunde")
+    
+    return {"findings": findings}
+
+@app.post("/api/hash")
+def generate_hash(payload: TextPayload):
+    """Berechnet den echten SHA-256 Hash auf dem Server."""
+    hash_hex = hashlib.sha256(payload.text.encode('utf-8')).hexdigest()
+    log_audit("HASH_GENERATED", hash_hex[:16])
+    return {"hash": hash_hex}
+
+def log_audit(action: str, payload: str):
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO audit_ledger (action, payload) VALUES (?, ?)", (action, payload))
+    conn.commit()
+    conn.close()
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
