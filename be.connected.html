@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>B6 FORTRESS // CONNECTED</title>
+    <style>
+        /* Hier ist dein gesamtes CSS aus der vorherigen Version einzufügen! */
+        /* (Aus Platzgründen gekürzt, kopiere dein CSS aus b6_fortress.html hier rein) */
+        :root { --bg:#020408; --cyan:#00f0ff; --gold:#ffcc00; --red:#ff0055; --green:#00ff41; --text:#e0f0ff; --font:'Courier New',monospace; }
+        body { background:var(--bg); color:var(--text); font-family:'Inter',sans-serif; height:100vh; display:flex; flex-direction:column; margin:0; overflow:hidden; }
+        .dock { display:flex; background:rgba(10,16,26,0.9); border-bottom:1px solid rgba(0,240,255,0.2); height:60px; align-items:center; padding:0 20px; gap:10px; }
+        .brand { font-family:var(--font); color:var(--cyan); font-size:18px; margin-right:20px; }
+        .brand span { color:var(--gold); }
+        .dock-btn { background:transparent; border:1px solid transparent; color:#7a8f9f; font-family:var(--font); padding:8px 15px; cursor:pointer; }
+        .dock-btn.active { color:var(--cyan); border-color:var(--cyan); background:rgba(0,240,255,0.1); }
+        .status-badge { margin-left:auto; font-family:var(--font); font-size:12px; padding:5px 10px; border-radius:4px; }
+        .status-online { color:var(--green); border:1px solid var(--green); background:rgba(0,255,65,0.1); }
+        .status-offline { color:var(--red); border:1px solid var(--red); background:rgba(255,0,85,0.1); }
+        .content { flex:1; padding:30px; overflow-y:auto; }
+        .module { display:none !important; }
+        .module.active { display:block !important; }
+        .panel { background:rgba(10,16,26,0.85); border:1px solid rgba(0,240,255,0.2); padding:20px; margin-bottom:20px; }
+        .btn { background:rgba(0,240,255,0.1); color:var(--cyan); border:1px solid var(--cyan); padding:10px 20px; cursor:pointer; font-family:var(--font); }
+        .result-box { display:none; margin-top:15px; padding:15px; border:1px dashed rgba(0,240,255,0.2); font-family:var(--font); background:rgba(0,0,0,0.4); }
+        table { width:100%; border-collapse:collapse; font-family:var(--font); font-size:13px; }
+        th { text-align:left; padding:10px; color:var(--cyan); border-bottom:1px solid rgba(0,240,255,0.2); }
+        td { padding:10px; border-bottom:1px solid rgba(255,255,255,0.05); }
+        textarea { width:100%; background:rgba(0,0,0,0.5); border:1px solid rgba(0,240,255,0.2); color:#fff; padding:10px; font-family:var(--font); }
+    </style>
+</head>
+<body>
+
+    <header class="dock">
+        <div class="brand">◈ B6<span>FORTRESS</span></div>
+        <button class="dock-btn active" onclick="nav('dash',this)">Dashboard</button>
+        <button class="dock-btn" onclick="nav('ruegen',this)">Rügen (DB)</button>
+        <button class="dock-btn" onclick="nav('val',this)">Validator</button>
+        <button class="dock-btn" onclick="nav('hash',this)">SHA-256</button>
+        <div class="status-badge status-offline" id="conn-status">OFFLINE (LOCAL)</div>
+    </header>
+
+    <main class="content">
+        <!-- DASHBOARD -->
+        <section id="m-dash" class="module active">
+            <h1 style="font-family:var(--font); font-size:24px;">SYSTEM STATUS</h1>
+            <div class="panel">
+                <h2 style="color:var(--gold);">Verkabelung</h2>
+                <p>Frontend: HTML5/JS<br>Backend: FastAPI (Python)<br>Datenbank: SQLite (WORM)</p>
+            </div>
+        </section>
+
+        <!-- RÜGEN (DB) -->
+        <section id="m-ruegen" class="module">
+            <h1 style="font-family:var(--font); font-size:24px;">RÜGEN MATRIX (LIVE AUS DB)</h1>
+            <div class="panel">
+                <table>
+                    <thead><tr><th>ID</th><th>Verstoß</th><th>Norm</th><th>Status</th></tr></thead>
+                    <tbody id="tb-ruegen"><tr><td colspan="4">Lade Daten aus Backend...</td></tr></tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- VALIDATOR -->
+        <section id="m-val" class="module">
+            <h1 style="font-family:var(--font); font-size:24px;">VALIDATOR (SERVER-SIDE)</h1>
+            <div class="panel">
+                <textarea id="v-in" rows="5" placeholder="Füge Bescheid ein..."></textarea><br><br>
+                <button class="btn" onclick="runVal()">▶ SCAN AUF SERVER</button>
+                <div id="v-out" class="result-box"></div>
+            </div>
+        </section>
+
+        <!-- HASH -->
+        <section id="m-hash" class="module">
+            <h1 style="font-family:var(--font); font-size:24px;">SHA-256 HASHER (SERVER-SIDE)</h1>
+            <div class="panel">
+                <textarea id="h-in" rows="5" placeholder="Text für Hash..."></textarea><br><br>
+                <button class="btn" onclick="runHash()">▶ HASH AUF SERVER BERECHNEN</button>
+                <div id="h-out" class="result-box"></div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const API_BASE = 'http://127.0.0.1:8000/api';
+        let isOnline = false;
+
+        // System-Check beim Laden
+        window.onload = async () => {
+            await checkConnection();
+            if (isOnline) loadRuegenFromDB();
+        };
+
+        async function checkConnection() {
+            const statusEl = document.getElementById('conn-status');
+            try {
+                const res = await fetch(`${API_BASE}/ruegen`, { method: 'GET' });
+                if (res.ok) {
+                    isOnline = true;
+                    statusEl.innerText = 'ONLINE (BACKEND)';
+                    statusEl.className = 'status-badge status-online';
+                    return true;
+                }
+            } catch (e) {
+                isOnline = false;
+                statusEl.innerText = 'OFFLINE (LOCAL)';
+                statusEl.className = 'status-badge status-offline';
+                return false;
+            }
+        }
+
+        async function loadRuegenFromDB() {
+            const tbody = document.getElementById('tb-ruegen');
+            try {
+                const res = await fetch(`${API_BASE}/ruegen`);
+                const data = await res.json();
+                
+                tbody.innerHTML = data.map(r => {
+                    let color = r.tag === 'alert' ? 'var(--red)' : 'var(--green)';
+                    return `<tr>
+                        <td style="color:var(--cyan);">${r.id}</td>
+                        <td>${r.kurz}</td>
+                        <td>${r.norm}</td>
+                        <td style="color:${color};">${r.status}</td>
+                    </tr>`;
+                }).join('');
+            } catch (e) {
+                tbody.innerHTML = '<tr><td colspan="4" style="color:var(--red);">Fehler beim Laden der Datenbank.</td></tr>';
+            }
+        }
+
+        async function runVal() {
+            const text = document.getElementById('v-in').value;
+            const out = document.getElementById('v-out');
+            out.style.display = 'block';
+            out.innerHTML = 'Prüfe auf Server...';
+
+            if (!isOnline) {
+                out.innerHTML = '<span style="color:var(--red);">Server nicht erreichbar. Bitte starte das Python-Backend.</span>';
+                return;
+            }
+
+            try {
+                const res = await fetch(`${API_BASE}/validate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text })
+                });
+                const data = await res.json();
+                out.innerHTML = data.findings.map(f => `<div>${f}</div>`).join('');
+            } catch (e) {
+                out.innerHTML = '<span style="color:var(--red);">Fehler bei der Serverkommunikation.</span>';
+            }
+        }
+
+        async function runHash() {
+            const text = document.getElementById('h-in').value;
+            const out = document.getElementById('h-out');
+            out.style.display = 'block';
+            out.innerHTML = 'Berechne auf Server...';
+
+            if (!isOnline) {
+                out.innerHTML = '<span style="color:var(--red);">Server nicht erreichbar.</span>';
+                return;
+            }
+
+            try {
+                const res = await fetch(`${API_BASE}/hash`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text })
+                });
+                const data = await res.json();
+                out.innerHTML = `<span style="color:var(--green);">SHA-256 (Backend):</span><br><span style="color:var(--gold);">${data.hash}</span>`;
+            } catch (e) {
+                out.innerHTML = '<span style="color:var(--red);">Fehler bei der Serverkommunikation.</span>';
+            }
+        }
+
+        function nav(id, btn) {
+            document.querySelectorAll('.module').forEach(m => m.classList.remove('active'));
+            document.querySelectorAll('.dock-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('m-' + id).classList.add('active');
+            btn.classList.add('active');
+            if(id === 'ruegen' && isOnline) loadRuegenFromDB();
+        }
+    </script>
+</body>
+</html>
