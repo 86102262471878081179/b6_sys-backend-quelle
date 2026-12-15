@@ -1,4 +1,6 @@
 # Exported from Render on 2026-10-29T00:11:03Z
+# Externe Aufrufe sind fail-closed gegated (siehe SECURITY_EXTERNAL_CALLS.md).
+# Secrets stehen nicht im Repo, sondern nur in den Render-Env-Vars (sync: false).
 version: "1"
 projects:
 - name: My project
@@ -8,18 +10,27 @@ projects:
     - type: web
       name: aragon-backend-api
       runtime: python
-      repo: https://github.com/86102262471878081179/aragon-backend-
+      repo: https://github.com/86102262471878081179/b6_sys-backend-quelle
       plan: 0.5c-512mb
       envVars:
       - key: GEMINI_API_KEY
         sync: false
       - key: EXPECTED_SEAL
-        value: "Φ_SOVEREIGN_ROOT_SEAL_EX_TUNC"   # <-- DAS IST WICHTIG!
+        sync: false
       - key: MASTER_SEAL
-        value: "850b2ef003f53db90f704b16e54869fc6ba6265eae13aafde9046fe0e4d99dab"
+        sync: false
+      - key: EXTERNAL_AI_ENABLED
+        value: "false"
+      - key: TELEMETRY_ENABLED
+        value: "false"
+      - key: NEO4J_ENABLED
+        value: "false"
+      - key: REGISTRY_FETCH_ENABLED
+        value: "true"
       - key: ALLOWED_ORIGINS
-        value: "*"
+        value: "https://aragon-backend-api.onrender.com,https://86102262471878081179.github.io,http://localhost:3000,http://localhost:5173,http://localhost:8000,http://127.0.0.1:3000,http://127.0.0.1:5173,http://127.0.0.1:8000"
       region: frankfurt
       buildCommand: pip install -r requirements.txt
       startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+      healthCheckPath: /health
       autoDeployTrigger: commit
