@@ -109,28 +109,119 @@ MASTER_SEAL = os.getenv(
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# --- Externe Aufrufe: fail-closed gegated (siehe SECURITY_EXTERNAL_CALLS.md) ---
+# DeepSeek wird nicht extern aufgerufen (DeepSeekBooster ist lokale Simulation).
+# Externe KI (Gemini) bleibt aus, bis EXTERNAL_AI_ENABLED=true gesetzt ist und
+# der Anonymizer den Text freigibt. Telemetrie und Neo4j sind ebenfalls aus,
+# bis sie explizit aktiviert werden.
+EXTERNAL_AI_ENABLED: bool = _env_flag("EXTERNAL_AI_ENABLED")
+TELEMETRY_ENABLED: bool = _env_flag("TELEMETRY_ENABLED")
+NEO4J_ENABLED: bool = _env_flag("NEO4J_ENABLED")
+REGISTRY_FETCH_ENABLED: bool = _env_flag("REGISTRY_FETCH_ENABLED", default=True)
+
 REGISTRY_URL = os.getenv(
     "REGISTRY_URL",
     "https://raw.githubusercontent.com/86102262471878081179/"
-    "aragon-backend-/main/aragon_registry_200.csv.md",
+    "b6_sys-backend-quelle/main/aragon_registry_200.csv.md",
 )
+REGISTRY_ALLOWED_HOSTS = {"raw.githubusercontent.com"}
+
+
+def _registry_url_allowed(url: str) -> bool:
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in REGISTRY_ALLOWED_HOSTS
+        and not parsed.username
+        and not parsed.password
+    )
+
 
 WAL_PATH = os.getenv("WAL_PATH", "b6_ledger.jsonl")
 
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
+# Keine Default-Credentials: Neo4j nur mit explizitem Flag + URI + Passwort.
+NEO4J_URI = os.getenv("NEO4J_URI", "")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASS = os.getenv("NEO4J_PASS", "password")
+NEO4J_PASS = os.getenv("NEO4J_PASS", "")
 
-_raw_origins = os.getenv("ALLOWED_ORIGINS", "*")
-ALLOWED_ORIGINS: List[str] = [
-    o.strip() for o in _raw_origins.split(",") if o.strip()
-] or ["*"]
+_DEFAULT_ALLOWED_ORIGINS: List[str] = [
+    "https://aragon-backend-api.onrender.com",
+    "https://86102262471878081179.github.io",
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:8000",
+]
+
+
+def _parse_allowed_origins(raw: str) -> List[str]:
+    origins: List[str] = []
+    for item in raw.split(","):
+        origin = item.strip().rstrip("/")
+        if not origin or origin == "*":
+            continue
+        parsed = urlparse(origin)
+        if parsed.path or parsed.query or parsed.fragment:
+            continue
+        if parsed.scheme == "https" and parsed.netloc:
+            origins.append(origin)
+        elif parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}:
+            origins.append(origin)
+    return origins or list(_DEFAULT_ALLOWED_ORIGINS)
+
+
+ALLOWED_ORIGINS: List[str] = _parse_allowed_origins(os.getenv("ALLOWED_ORIGINS", ""))
+
+# --- Anonymizer-Gate fuer externe KI-Aufrufe ---
+# Geheimnisse blockieren den Aufruf komplett; personenbezogene Muster werden
+# redigiert. Namen lassen sich nicht zuverlaessig erkennen, deshalb ist
+# externe KI zusaetzlich per Default deaktiviert (EXTERNAL_AI_ENABLED).
+_EXTERNAL_BLOCK_PATTERNS = [
+    re.compile(r"(?i)\b(bearer\s+\S+|api[_-]?key\s*[:=]\s*\S+|password\s*[:=]\s*\S+|passwort\s*[:=]\s*\S+|token\s*[:=]\s*\S+|secret\s*[:=]\s*\S+|seal\s*[:=]\s*\S+)"),
+    re.compile(r"\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b"),
+]
+_EXTERNAL_REDACT_PATTERNS = [
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[E-MAIL]"),
+    (re.compile(r"\b[A-Z]{2}\d{2}(?: ?\d{4}){3,7}(?: ?\d{1,3})?\b"), "[IBAN]"),
+    (re.compile(r"\b(?:\d[ -]?){13,19}\b"), "[KARTE]"),
+    (re.compile(r"(?:\+49|0049|0)[\d\s/()-]{7,}\d"), "[TELEFON]"),
+    (re.compile(r"https?://\S+"), "[URL]"),
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "[HASH]"),
+    (re.compile(r"\b[A-Za-z0-9+/]{40,}={0,2}\b"), "[TOKEN]"),
+]
+
+
+def _anonymize_for_external(text: str) -> Optional[str]:
+    if not EXTERNAL_AI_ENABLED:
+        return None
+    if EXPECTED_SEAL and EXPECTED_SEAL in text:
+        return None
+    if MASTER_SEAL and MASTER_SEAL in text:
+        return None
+    if any(pattern.search(text) for pattern in _EXTERNAL_BLOCK_PATTERNS):
+        return None
+    redacted = text
+    for pattern, replacement in _EXTERNAL_REDACT_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    if any(pattern.search(redacted) for pattern, _ in _EXTERNAL_REDACT_PATTERNS):
+        return None
+    return redacted
 
 LEDGER_RING_SIZE = int(os.getenv("LEDGER_RING_SIZE", "100"))
 
 # Gemini-Client (optional)
 client = None
-if GEMINI_API_KEY and genai is not None:
+if GEMINI_API_KEY and EXTERNAL_AI_ENABLED and genai is not None:
     try:
         client = genai.Client(api_key=GEMINI_API_KEY)
         logger.info("Gemini Client erfolgreich initialisiert.")
@@ -369,7 +460,7 @@ class Neo4jManager:
 
     def __init__(self):
         self.driver = None
-        if GraphDatabase:
+        if GraphDatabase and NEO4J_ENABLED and NEO4J_URI and NEO4J_PASS:
             try:
                 self.driver = GraphDatabase.driver(
                     NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASS)
@@ -1406,13 +1497,19 @@ async def load_registry() -> None:
     """Lädt die Entity-Registry aus GitHub (CSV, delimiter=';')."""
     global BOOK_REGISTRY
 
+    if not REGISTRY_FETCH_ENABLED:
+        logger.info("[SKIP] Registry-Fetch deaktiviert (REGISTRY_FETCH_ENABLED=false).")
+        return
+    if not _registry_url_allowed(REGISTRY_URL):
+        logger.error("[SKIP] REGISTRY_URL nicht auf der Allowlist (nur https://raw.githubusercontent.com).")
+        return
     if httpx is None:
         logger.error("[SKIP] httpx fehlt — Registry-Sync übersprungen.")
         return
 
     logger.info("Lade Entity-Registry aus GitHub...")
     try:
-        async with httpx.AsyncClient(timeout=15.0) as http_client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, headers={"User-Agent": "aragon-backend-api/registry-fetch"}) as http_client:
             response = await http_client.get(REGISTRY_URL)
             response.raise_for_status()
 
@@ -1492,8 +1589,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Seal"],
+    allow_credentials=False,
+    max_age=600,
 )
 
 
@@ -1583,15 +1682,19 @@ async def health():
         "entities_loaded": len(BOOK_REGISTRY),
         "eselsbruecken_loaded": len(_eselsbruecken.bruecken),
         "worm_block": int(WORM_LEDGER["count"]),
-        "worm_last_hash": WORM_LEDGER["last_hash"][:32] + "...",
         "features": {
             "gemini": client is not None,
+            "external_ai_enabled": EXTERNAL_AI_ENABLED,
+            "telemetry_enabled": TELEMETRY_ENABLED,
+            "neo4j_enabled": NEO4J_ENABLED,
+            "registry_fetch_enabled": REGISTRY_FETCH_ENABLED,
             "httpx": httpx is not None,
             "hmac_seal": True,
-            "cors_restricted": ALLOWED_ORIGINS != ["*"],
+            "cors_restricted": "*" not in ALLOWED_ORIGINS,
             "lss_neuro_core": True,
-            "websocket_telemetry": True,
+            "websocket_telemetry": TELEMETRY_ENABLED,
             "deepseek_booster": True,
+            "deepseek_external": False,
             "grummel_dynasty": True,
             "eselsbruecken": True,
             "ggo_beweis": True,
@@ -1706,11 +1809,12 @@ async def check_prompt(request: PromptRequest):
     #Gemini Antwort
     ai_answer = "Keine KI-Antwort generiert."
 
-    if client and rag_context:
+    external_payload = _anonymize_for_external(f"Daten:\n{rag_context}\n\nFrage:\n{prompt}")
+    if client and external_payload:
         try:
             response = await client.aio.models.generate_content(
                 model="gemini-2.0-flash",
-                contents=f"Daten:\n{rag_context}\n\nFrage:\n{prompt}",
+                contents=external_payload,
             )
 
             text = getattr(response, "text", None)
@@ -1952,6 +2056,13 @@ async def ggo_proof(request: GGORequest):
 # ═══════════════════════════════════════════════════════════════════════════════
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket):
+    if not TELEMETRY_ENABLED:
+        await websocket.close(code=1008)
+        return
+    origin = websocket.headers.get("origin")
+    if origin and origin.rstrip("/") not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     logger.info("WebSocket-Client verbunden.")
     try:
