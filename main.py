@@ -57,6 +57,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Dict, List, Any, Tuple, Set
+from urllib.parse import urlparse
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ABSCHNITT 2: THIRD-PARTY IMPORTS
