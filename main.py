@@ -1704,7 +1704,9 @@ async def health():
 
 
 @app.get("/stats", tags=["Core"])
-async def stats():
+async def stats(request: Request):
+    if not _verify_seal(request.headers.get("x-seal")):
+        return JSONResponse(status_code=403, content={"status": "403_FORBIDDEN", "detail": "Invalid Seal"})
     return {
         "registry": {
             "entities": len(BOOK_REGISTRY),
@@ -1737,7 +1739,9 @@ async def stats():
 # ABSCHNITT 25: WAL & LEDGER ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════════════
 @app.get("/ledger/inspect", tags=["WORM"])
-async def ledger_inspect(limit: int = 10):
+async def ledger_inspect(request: Request, limit: int = 10):
+    if not _verify_seal(request.headers.get("x-seal")):
+        return JSONResponse(status_code=403, content={"status": "403_FORBIDDEN", "detail": "Invalid Seal"})
     safe_limit = max(1, min(limit, LEDGER_RING_SIZE))
     return {
         "count": int(WORM_LEDGER["count"]),
@@ -1747,7 +1751,9 @@ async def ledger_inspect(limit: int = 10):
 
 
 @app.get("/api/v1/wal/tail", tags=["WORM"])
-async def wal_tail(n: int = 20):
+async def wal_tail(request: Request, n: int = 20):
+    if not _verify_seal(request.headers.get("x-seal")):
+        return JSONResponse(status_code=403, content={"status": "403_FORBIDDEN", "detail": "Invalid Seal"})
     return {"blocks": _wal.tail(min(max(n, 1), 100))}
 
 
@@ -1928,7 +1934,9 @@ async def kingghost_consume(request: KingGhostRequest):
 
 
 @app.get("/api/v1/kingghost/shadows", tags=["Sandboxes"])
-async def kingghost_list():
+async def kingghost_list(request: Request):
+    if not _verify_seal(request.headers.get("x-seal")):
+        return JSONResponse(status_code=403, content={"status": "403_FORBIDDEN", "detail": "Invalid Seal"})
     return {
         "count": len(_apex.king_ghost.shadow_pool),
         "shadows": _apex.king_ghost.shadow_pool,
@@ -2009,7 +2017,9 @@ async def graph_query(request: PromptRequest):
 # ABSCHNITT 30: ESELSBRÜCKEN ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════════════
 @app.get("/api/v1/eselsbruecke/alle", tags=["Eselsbrücke"])
-async def eselsbruecke_alle():
+async def eselsbruecke_alle(request: Request):
+    if not _verify_seal(request.headers.get("x-seal")):
+        return JSONResponse(status_code=403, content={"status": "403_FORBIDDEN", "detail": "Invalid Seal"})
     return {
         "count": len(_eselsbruecken.bruecken),
         "bruecken": _eselsbruecken.alle(),
